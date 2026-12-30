@@ -55,6 +55,7 @@ const SUPPORTED_DECIDED_COMMANDS: &[&str] = &[
     "sentry",
     "herald",
     "corpus",
+    "capture",
 ];
 
 fn documented_decided_command(line: &str) -> Option<&str> {
