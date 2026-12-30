@@ -8,9 +8,10 @@ details, release history over commit history.
 
 ### Added
 
-- `decided capture` previews possible decisions from the current workspace's
-  local CASS history. Select a candidate with `--draft ID` to print a Proposed
-  Markdown draft for review without writing to the corpus.
+- `decided capture` prepares workspace-scoped CASS evidence for the current
+  coding agent. Check a cited proposal with `--import` to preview a Proposed
+  decision. Use `--offline` for local pattern matching. Neither mode writes
+  to the corpus.
 
 ## v0.31.2 — 2026-10-05
 

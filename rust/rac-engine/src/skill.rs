@@ -37,7 +37,7 @@ pub const BUNDLED_SKILLS: [SkillSpec; 4] = [
     },
     SkillSpec {
         name: "decided-capture",
-        description: "Capture a new decision or requirement into a valid AsDecided artifact.",
+        description: "Recover historical decisions with the active agent or interview an author.",
     },
 ];
 

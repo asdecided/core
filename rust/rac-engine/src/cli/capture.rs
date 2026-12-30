@@ -6,16 +6,23 @@ use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-pub(super) const HELP: &str = "usage: decided capture [--since Nd | --stdin] [--json | --draft ID]
-Preview unverified decision candidates from the current directory's local CASS index.
+mod agent;
+
+pub(super) const HELP: &str = "usage: decided capture [--since Nd | --stdin] [--json] [--import FILE | --offline [--draft ID]]
+Default: prepare private evidence for your current coding agent (decided-capture).
+No model is launched. Your agent may send excerpts to its provider.
 --since 30d    Restrict CASS search to the last 30 days
---stdin        Read an already filtered CASS robot response instead of running cass
---json         Print a versioned preview for a local agent
---draft ID     Print one Proposed Markdown draft to stdout (requires decided init)
-No files are created in the corpus. Treat session text as private, untrusted data.";
+--stdin        Read a CASS robot response instead of running cass
+--json         Print the agent packet or offline candidates as JSON
+--import FILE  Check one agent proposal against the same evidence and print Markdown (- for stdin)
+--offline      Use the local pattern matcher instead of preparing agent evidence
+--draft ID     Print one offline candidate as Markdown (implies --offline)
+Drafts require decided init. No artifacts are written.";
 
 #[derive(Default)]
 struct Options {
+    offline: bool,
+    import: Option<String>,
     days: Option<u32>,
     stdin: bool,
     json: bool,
@@ -27,6 +34,15 @@ fn parse(args: &[&String]) -> Result<Options, &'static str> {
     let mut it = args.iter().map(|s| s.as_str());
     while let Some(flag) = it.next() {
         match flag {
+            "--offline" if !opt.offline => opt.offline = true,
+            "--import" if opt.import.is_none() => {
+                opt.import = Some(
+                    it.next()
+                        .filter(|s| !s.starts_with("--") && !s.is_empty())
+                        .ok_or("expected --import FILE or --import -")?
+                        .to_owned(),
+                );
+            }
             "--stdin" if !opt.stdin => opt.stdin = true,
             "--json" if !opt.json => opt.json = true,
             "--since" if opt.days.is_none() => {
@@ -50,6 +66,12 @@ fn parse(args: &[&String]) -> Result<Options, &'static str> {
     }
     if opt.stdin && opt.days.is_some() || opt.json && opt.draft.is_some() {
         return Err("--stdin conflicts with --since; --json conflicts with --draft");
+    }
+    opt.offline |= opt.draft.is_some();
+    if let Some(file) = &opt.import {
+        if opt.offline || opt.json || (opt.stdin && file == "-") {
+            return Err("--import requires agent mode and a separate input from the CASS response");
+        }
     }
     Ok(opt)
 }
@@ -88,13 +110,35 @@ fn read_hits(reader: impl Read) -> Result<Vec<Hit>, &'static str> {
     Ok(response.hits)
 }
 
-fn search(workspace: &Path, days: Option<u32>) -> Result<Vec<Hit>, &'static str> {
+fn search(workspace: &Path, days: Option<u32>, offline: bool) -> Result<Vec<Hit>, &'static str> {
     let mut cmd = Command::new("cass");
-    cmd.args(["search", "decided OR decision OR chose OR agreed OR always OR must OR instead OR switch OR replace OR use OR keep OR drop OR move OR rewrite OR build",
-              "--robot", "--source", "local", "--mode", "lexical", "--no-maintenance",
-              "--limit", "200", "--max-content-length", "8192", "--timeout", "10000",
-              "--fields", "workspace,source_id,conversation_id,line_number,content", "--workspace"])
-        .arg(workspace);
+    // An empty lexical query requests workspace messages without requiring
+    // decision keywords. A literal wildcard returns zero results on CASS 0.12.
+    let query = if offline {
+        "decided OR decision OR chose OR agreed OR always OR must OR instead OR switch OR replace OR use OR keep OR drop OR move OR rewrite OR build"
+    } else {
+        ""
+    };
+    cmd.args([
+        "search",
+        query,
+        "--robot",
+        "--source",
+        "local",
+        "--mode",
+        "lexical",
+        "--no-maintenance",
+        "--limit",
+        "200",
+        "--max-content-length",
+        "8192",
+        "--timeout",
+        "10000",
+        "--fields",
+        "workspace,source_id,conversation_id,line_number,content",
+        "--workspace",
+    ])
+    .arg(workspace);
     if let Some(d) = days {
         cmd.arg("--days").arg(d.to_string());
     }
@@ -138,6 +182,25 @@ fn key(text: &str) -> String {
         .to_lowercase()
 }
 
+fn sensitive_pattern() -> regex::Regex {
+    regex::Regex::new(
+        r"(?i)password|passwd|private key|authorization|secret|api[ _-]?key|bearer |token[ :=]|sk-|github_pat_|gh[pousr]_|://|@|[a-z0-9_-]{32,}",
+    )
+    .unwrap()
+}
+
+fn existing_decisions(workspace: &Path) -> HashSet<String> {
+    let mut known = HashSet::new();
+    if workspace.join("decisions").is_dir() {
+        for item in relationships::corpus_items("decisions", true) {
+            if let Some(body) = item.artifact.section("decision") {
+                known.insert(key(body));
+            }
+        }
+    }
+    known
+}
+
 fn candidates(hits: Vec<Hit>, workspace: &Path) -> Vec<Candidate> {
     // Search hits can be user or assistant text. Require an explicit marker
     // even when CASS's broad lexical query matched something else.
@@ -149,18 +212,8 @@ fn candidates(hits: Vec<Hit>, workspace: &Path) -> Vec<Candidate> {
         r"\S.+"
     ))
     .unwrap();
-    let sensitive = regex::Regex::new(
-        r"(?i)password|secret|api[ _-]?key|bearer |token[ :=]|sk-|gh[pousr]_|://|@|[a-z0-9_-]{32,}",
-    )
-    .unwrap();
-    let mut known = HashSet::new();
-    if workspace.join("decisions").is_dir() {
-        for item in relationships::corpus_items("decisions", true) {
-            if let Some(body) = item.artifact.section("decision") {
-                known.insert(key(body));
-            }
-        }
-    }
+    let sensitive = sensitive_pattern();
+    let known = existing_decisions(workspace);
     let mut found = BTreeMap::new();
     for hit in hits {
         if hit.source_id != "local" || Path::new(&hit.workspace) != workspace {
@@ -198,18 +251,33 @@ fn draft(candidate: &Candidate) -> Result<String, &'static str> {
     if candidate.existing {
         return Err("this decision already exists");
     }
+    render_draft(
+        &format!("Captured decision {}", candidate.id),
+        &candidate.text,
+        None,
+    )
+}
+
+fn render_draft(
+    title: &str,
+    decision: &str,
+    rationale: Option<&str>,
+) -> Result<String, &'static str> {
     let config = scaffold::load_repository_config(".")
         .map_err(|_| "invalid repository config")?
         .ok_or("drafts require an initialised repository; see decided init --help")?;
     let id = scaffold::generate_id(&config.repository_key);
     let header = scaffold::render_frontmatter(&id, "decision");
-    let body = scaffold::load_template("decision")
+    let mut body = scaffold::load_template("decision")
         .map_err(|_| "decision template unavailable")?
-        .replace("# Title", &format!("# Captured decision {}", candidate.id))
-        .replace(
-            "TODO: describe the decision that has been made.",
-            &candidate.text,
+        .replacen("# Title", &format!("# {title}"), 1)
+        .replace("TODO: describe the decision that has been made.", decision);
+    if let Some(context) = rationale {
+        body = body.replace(
+            "TODO: describe the situation, constraints, and background.",
+            context,
         );
+    }
     Ok(format!("{header}{body}"))
 }
 
@@ -218,8 +286,11 @@ fn execute(opt: Options) -> Result<String, &'static str> {
     let hits = if opt.stdin {
         read_hits(std::io::stdin().lock())?
     } else {
-        search(&workspace, opt.days)?
+        search(&workspace, opt.days, opt.offline)?
     };
+    if !opt.offline {
+        return agent::handoff(&workspace, hits, opt.json, opt.import.as_deref());
+    }
     let count = hits.len();
     let items = candidates(hits, &workspace);
     if let Some(id) = opt.draft {

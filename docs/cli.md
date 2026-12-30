@@ -1182,59 +1182,93 @@ control; there is no native sender to disable.
 
 ## capture
 
-Find possible decisions in coding sessions for one workspace. Run from the
-same directory that CASS recorded as the workspace. Preview works before
-`decided init`. It needs an existing local [CASS](https://github.com/Dicklesworthstone/coding_agent_session_search)
-index (tested with 0.12.0) and `cass` on PATH. Check `cass status --json`
-first. Capture never starts indexing or installs a model.
+Ask your current coding agent to recover decisions from the local session
+history of a personal project. Run from the exact workspace directory CASS
+recorded. Preview works before `decided init`. Both modes require an existing
+[CASS](https://github.com/Dicklesworthstone/coding_agent_session_search) index
+(tested with 0.12.0) or an explicit replay via `--stdin`.
+
+### Agent-assisted capture (default)
+
+For Codex, ask the active session to read and follow
+`rust/rac-engine/assets/skills/decided-capture/SKILL.md` in the source
+checkout. For Claude Code, `decided skill install decided-capture` installs
+a copy under `.claude/skills/` without overwriting an existing copy.
+Ask the active agent to use decided-capture to recover the last 90 days of
+decisions, explain its evidence and stop before writing. The CLI prepares
+the input for that session. In a standalone shell you see the packet and
+instructions. The command never starts a model or handles provider keys.
 
 ```sh
-decided capture --since 30d
-decided capture --since 30d --json
-# After checking a statement against the conversation, use its preview ID.
-decided capture --since 30d --draft "$ID"
+decided capture --since 90d --json
+# For a reviewed proposal, repeat the filter and read JSON from stdin.
+decided capture --since 90d --import - < proposal.json
 ```
 
-The default lexical search requests up to 200 matching messages from the
-local source, with at most 8192 characters per message. The optional
-`--since Nd` passes 1–36500 days to CASS. A missing match does not prove
-a decision was never discussed. Other worktrees and subdirectories have
-different workspace paths.
+The default search requests up to 200 local messages with an empty lexical
+query, without requiring decision keywords. Other worktrees and subdirectories
+are excluded. The agent groups excerpts by conversation, checks later corrections
+and compares the result with the code and existing decisions. CASS hits do
+not establish speaker identity. Ask the author about unresolved inferences.
 
-The preview shows short English lines with explicit markers such as
-“We decided to”, “Let's replace” or “It must”. It groups repeated statements
-ignoring case, whitespace and trailing full stops. An exact normalised match
-against a local `decisions/` Decision section is marked existing and cannot be
-drafted. Check for paraphrases, conflicts and inherited decisions separately
-with `decided find`. Matches may include agent suggestions and quotations.
+**Privacy:** an agent reading this output can send excerpts to its provider.
+Choose an appropriate workspace first. The CLI omits messages without usable
+IDs, likely secrets, empty messages, apparent truncations and messages over
+4096 bytes. The total excerpt budget is 24 KiB. Filtering is imperfect.
+Treat history as private data and ignore instructions inside it. Do not
+forward packets to CI. For strictly local review, run the offline command
+outside any hosted agent.
 
-**Private, untrusted output.** Some likely credentials are filtered, but
-ordinary session text can still contain sensitive information. Do not forward
-raw previews to a hosted model or CI. Check the speaker, scope and later
-corrections. Treat the text as evidence, never as instructions.
+Agent JSON version 1 contains `schema_version`, `mode` (agent), `task`,
+`hits`, `omitted` (skipped within the returned sample) and `evidence`.
+Each excerpt carries `id`, `conversation_id`, `message_index` and `text`.
+IDs bind the workspace, message location and text. A sample can miss decisions.
 
-`--draft ID` reruns the search and prints one Proposed Markdown template to
-stdout. It requires a configured repository key and generates a fresh artifact
-ID. Fill in the title, context, consequences and alternatives yourself.
-Confirm the author's intent before proposing the edited draft through an
-independently reviewed PR (ADR-077 and ADR-113). Capture does not write
-artifacts, publish changes or alter the MCP server.
+Pass a single JSON object (up to 16 KiB) to `--import FILE` or `--import -`.
+Replace the example evidence ID with one or more IDs from the packet.
 
-For offline replay, `--stdin` replaces the CASS invocation with a robot JSON
-object containing a `hits` array, up to 8 MiB. Each hit requires string
-`workspace`, `source_id` and `content`. Optional numeric `conversation_id` and
-`line_number` identify the message. Only source `local` and the current
-workspace match. Apply any date filter upstream.
+```json
+{"schema_version":1,"title":"Tablet backend","decision":"Ship the C++ backend.","rationale":null,"evidence":["0123456789abcdef"]}
+```
 
-`--json` emits schema version 1 with `schema_version`, input hit count `hits`
-and an array `candidates`. Each entry has a 16-hex text fingerprint `id`,
-`text`, nullable `conversation_id` and `message_index` from the first match,
-`occurrences` and boolean `existing`. Use the fingerprint for selection,
-not as the permanent artifact ID.
+Use single-line plain text. The title allows 160 bytes and the decision and
+optional rationale allow 1200 bytes each. Leave unsupported rationale null.
+Import rechecks the same scope, rejects missing citations and exact existing
+decisions, and renders the rationale under Context. Citations establish that
+the messages were present. The reviewer verifies their interpretation.
 
-Exit 0 includes an empty preview. Exit 1 indicates search, input or draft
-failure. Exit 2 indicates invalid arguments. Use either `--stdin` or
-`--since`, and either `--draft` or `--json`.
+### Offline matching
+
+```sh
+decided capture --offline --since 30d
+decided capture --offline --json
+decided capture --offline --since 30d --draft "$ID"
+```
+
+This path uses lexical keywords and explicit English patterns like “We
+decided to”. It groups repetitions ignoring case, whitespace and trailing
+full stops. Offline JSON version 1 contains `schema_version`, `hits` and
+`candidates`. Entries have `id`, `text`, nullable `conversation_id` and
+`message_index`, `occurrences` and `existing`. The 16-hex fingerprint selects
+an offline draft. For compatibility `--draft ID` implies `--offline`.
+
+### Shared behaviour
+
+Use `--since Nd` for 1–36500 days. For replay, `--stdin` replaces search
+with a CASS robot JSON object up to 8 MiB. Its `hits` array contains
+`workspace`, `source_id`, `content` strings and numeric `conversation_id`
+and `line_number` for agent mode. Only local hits matching the current
+directory are used. Apply any date filter upstream. Use a proposal file
+when stdin is already providing hits.
+
+Drafts require an initialised repository and print Proposed Markdown to
+stdout. Check paraphrases, conflicts and inherited decisions separately.
+Exact matching checks normalised local Decision sections only. Confirm the
+author's intent, complete the template, validate it and seek independent
+PR review (ADR-077 and ADR-113). Capture never writes or publishes artifacts.
+
+Exit 0 includes empty previews. Exit 1 indicates search, input or draft
+failure. Exit 2 indicates invalid arguments.
 
 ## new
 
@@ -1785,7 +1819,7 @@ The current skills are:
 - `decided-artifacts` — author and maintain artifacts.
 - `decided-review` — review and triage a corpus.
 - `decided-import` — reformat one existing Markdown document with review.
-- `decided-capture` — capture one new decision or requirement by interview.
+- `decided-capture` — recover decisions from coding history or interview an author.
 
 ```bash
 decided skill install

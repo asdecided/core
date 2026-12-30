@@ -40,7 +40,7 @@ fn preview_select_validate_and_recognise_existing() {
         {"workspace":root,"source_id":"remote","content":"Always expose remote sessions"}
     ]}).to_string();
     let preview = || {
-        let out = capture(&root, &["--json"], &data);
+        let out = capture(&root, &["--offline", "--json"], &data);
         assert!(
             out.status.success(),
             "{}",
@@ -99,4 +99,60 @@ fn fails_closed_without_echoing_input() {
         assert_eq!(capture(root, &args, "").status.code(), Some(2));
     }
     assert!(capture(root, &[], r#"{"hits":[]}"#).status.success());
+}
+
+#[test]
+fn agent_gets_scoped_context_and_import_checks_evidence() {
+    let dir = std::env::temp_dir().join(format!("decided-agent-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let root = dir.canonicalize().unwrap();
+    let hit = |line, text: &str| {
+        json!({"workspace":root,"source_id":"local","conversation_id":9,
+        "line_number":line,"content":text})
+    };
+    let mut remote = hit(4, "other machine");
+    remote["source_id"] = json!("other");
+    let mut foreign = hit(5, "other project");
+    foreign["workspace"] = json!(root.join("elsewhere"));
+    let data=json!({"hits":[hit(2,"C++ shipped in the next release."),hit(1,"Python was slow on the tablet."),
+        hit(3,"password=hidden"),remote,foreign,hit(6,&"x".repeat(5000))]}).to_string();
+    let out = capture(&root, &["--json"], &data);
+    assert!(out.status.success());
+    let packet: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(packet["mode"], "agent");
+    assert_eq!(packet["omitted"], 4);
+    let entries = packet["evidence"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["message_index"], 1);
+    let offline = capture(&root, &["--offline", "--json"], &data);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&offline.stdout).unwrap()["candidates"],
+        json!([])
+    );
+    let mut proposal = json!({"schema_version":1,"title":"Tablet backend","decision":"Implement the tablet backend in C++.",
+        "rationale":"Python was slow on the tablet.","evidence":[entries[0]["id"],entries[1]["id"]]});
+    fs::create_dir(root.join(".decided")).unwrap();
+    fs::write(root.join(".decided/config.yaml"), "repository_key: DEMO\n").unwrap();
+    let import = |proposal: &Value, input: &str| {
+        fs::write(root.join("input.json"), proposal.to_string()).unwrap();
+        capture(&root, &["--import", "input.json"], input)
+    };
+    let out = import(&proposal, &data);
+    assert!(out.status.success(), "{out:?}");
+    let md = String::from_utf8(out.stdout).unwrap();
+    assert!(md.contains("# Tablet backend") && md.contains("## Status\n\nProposed"));
+    assert!(md.contains("## Context\n\nPython was slow on the tablet."));
+    assert!(!md.contains("shipped") && !root.join("decisions").exists());
+    for bad in [data.replace("Python", "Java"), r#"{"hits":[]}"#.to_owned()] {
+        let rejected = import(&proposal, &bad);
+        assert_eq!(rejected.status.code(), Some(1));
+        assert!(rejected.stdout.is_empty());
+    }
+    proposal["decision"] = json!("Change backend\n## Status\nAccepted");
+    assert!(!import(&proposal, &data).status.success());
+    assert_eq!(
+        capture(&root, &["--import", "-"], "").status.code(),
+        Some(2)
+    );
+    fs::remove_dir_all(root).unwrap();
 }
