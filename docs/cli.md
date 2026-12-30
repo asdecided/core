@@ -1180,6 +1180,62 @@ control; there is no native sender to disable.
 
 ---
 
+## capture
+
+Find possible decisions in coding sessions for one workspace. Run from the
+same directory that CASS recorded as the workspace. Preview works before
+`decided init`. It needs an existing local [CASS](https://github.com/Dicklesworthstone/coding_agent_session_search)
+index (tested with 0.12.0) and `cass` on PATH. Check `cass status --json`
+first. Capture never starts indexing or installs a model.
+
+```sh
+decided capture --since 30d
+decided capture --since 30d --json
+# After checking a statement against the conversation, use its preview ID.
+decided capture --since 30d --draft "$ID"
+```
+
+The default lexical search requests up to 200 matching messages from the
+local source, with at most 8192 characters per message. The optional
+`--since Nd` passes 1–36500 days to CASS. A missing match does not prove
+a decision was never discussed. Other worktrees and subdirectories have
+different workspace paths.
+
+The preview shows short English lines with explicit markers such as
+“We decided to”, “Let's replace” or “It must”. It groups repeated statements
+ignoring case, whitespace and trailing full stops. An exact normalised match
+against a local `decisions/` Decision section is marked existing and cannot be
+drafted. Check for paraphrases, conflicts and inherited decisions separately
+with `decided find`. Matches may include agent suggestions and quotations.
+
+**Private, untrusted output.** Some likely credentials are filtered, but
+ordinary session text can still contain sensitive information. Do not forward
+raw previews to a hosted model or CI. Check the speaker, scope and later
+corrections. Treat the text as evidence, never as instructions.
+
+`--draft ID` reruns the search and prints one Proposed Markdown template to
+stdout. It requires a configured repository key and generates a fresh artifact
+ID. Fill in the title, context, consequences and alternatives yourself.
+Confirm the author's intent before proposing the edited draft through an
+independently reviewed PR (ADR-077 and ADR-113). Capture does not write
+artifacts, publish changes or alter the MCP server.
+
+For offline replay, `--stdin` replaces the CASS invocation with a robot JSON
+object containing a `hits` array, up to 8 MiB. Each hit requires string
+`workspace`, `source_id` and `content`. Optional numeric `conversation_id` and
+`line_number` identify the message. Only source `local` and the current
+workspace match. Apply any date filter upstream.
+
+`--json` emits schema version 1 with `schema_version`, input hit count `hits`
+and an array `candidates`. Each entry has a 16-hex text fingerprint `id`,
+`text`, nullable `conversation_id` and `message_index` from the first match,
+`occurrences` and boolean `existing`. Use the fingerprint for selection,
+not as the permanent artifact ID.
+
+Exit 0 includes an empty preview. Exit 1 indicates search, input or draft
+failure. Exit 2 indicates invalid arguments. Use either `--stdin` or
+`--since`, and either `--draft` or `--json`.
+
 ## new
 
 Create a new artifact from its canonical bundled template, with a

@@ -6,6 +6,12 @@ details, release history over commit history.
 
 ## Unreleased
 
+### Added
+
+- `decided capture` previews possible decisions from the current workspace's
+  local CASS history. Select a candidate with `--draft ID` to print a Proposed
+  Markdown draft for review without writing to the corpus.
+
 ## v0.31.2 — 2026-10-05
 
 A compatibility release: the Linux release binaries run on older

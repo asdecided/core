@@ -4,6 +4,8 @@
 //! `<prog>: error: <msg>` stderr line. Usage/help BODY text is out of scope
 //! (decision 9) — stdout stays byte-identical (empty on errors).
 
+mod capture;
+
 use crate::commands::cmd_watchkeeper;
 use crate::commands::{
     cmd_corpus_digest, cmd_corpus_explain, cmd_corpus_status, cmd_coverage, cmd_decisions_for,
@@ -154,7 +156,7 @@ fn run_dispatch(args: &[String]) -> u8 {
     // bounded compatibility suite.
     if !matches!(
         first.as_str(),
-        "retrieve" | "sentry" | "herald" | "diagnose" | "corpus"
+        "retrieve" | "sentry" | "herald" | "diagnose" | "corpus" | "capture"
     ) && !SUBCOMMANDS.contains(&first.as_str())
     {
         return argparse_error("decided", &invalid_choice_message(first));
@@ -202,12 +204,17 @@ fn run_dispatch(args: &[String]) -> u8 {
             .any(|a| a.as_str() == "-h" || a.as_str() == "--help")
         {
             skip_usage_record();
-            print_stdout(&format!("usage: decided {first} ..."));
+            if first == "capture" {
+                print_stdout(capture::HELP);
+            } else {
+                print_stdout(&format!("usage: decided {first} ..."));
+            }
             return 0;
         }
     }
 
     match first.as_str() {
+        "capture" => capture::run(&rest),
         "validate" => run_validate(&rest),
         "diff" => run_diff(&rest),
         "inspect" => run_inspect(&rest),
