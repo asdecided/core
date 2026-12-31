@@ -9,6 +9,7 @@
 
 mod args;
 mod audit;
+mod discovery;
 mod graph;
 mod http;
 mod protocol;
@@ -29,6 +30,7 @@ use std::path::{Path, PathBuf};
 const TOOLS_LIST_RESULT: &str = include_str!("tools_list_result.json");
 
 pub(crate) struct ServerState {
+    discover: bool,
     repository_root: PathBuf,
     root_corpus_relative: String,
     federation_mode: Option<FederationMode>,
@@ -54,7 +56,7 @@ impl ServerState {
         if identity == self.registry_identity {
             return;
         }
-        let cache_dir = rac_engine::derived_cache::default_cache_dir;
+        let cache_dir = || discovery::cache_dir(root, self.discover);
         if self.tracker.is_some() {
             self.tracker = Some(rac_engine::freshness::FreshnessTracker::new(
                 cache_dir(),
@@ -165,7 +167,8 @@ fn non_loopback_bind_error(transport: &str, host: &str, behind_proxy: bool) -> O
 
 fn main() {
     let mut argv = std::env::args().skip(1);
-    let mut root = ".".to_string();
+    let mut explicit_root = None;
+    let mut discover = false;
     let mut cache = true;
     // Transport (ADR-098). stdio is the default and byte-unchanged; http selects
     // the streamable-HTTP transport (mandatory audit-on, loopback by default).
@@ -178,8 +181,9 @@ fn main() {
     let mut allowed_origins = Vec::new();
     while let Some(a) = argv.next() {
         match a.as_str() {
+            "--discover" => discover = true,
             "--root" => match argv.next() {
-                Some(v) => root = v,
+                Some(v) => explicit_root = Some(v),
                 None => usage_error("--root requires a value"),
             },
             "--transport" => match argv.next().as_deref() {
@@ -233,19 +237,47 @@ fn main() {
     if let Some(message) = non_loopback_bind_error(&transport, &host, behind_proxy) {
         usage_error(&message);
     }
+    if discover && (explicit_root.is_some() || transport != "stdio") {
+        usage_error("--discover requires stdio and cannot be combined with --root");
+    }
+    let discovery = discover
+        .then(discovery::Discovery::from_cwd)
+        .transpose()
+        .unwrap_or_else(|e| usage_error(&e));
+    let boundary = discovery.as_ref().map(|d| d.repository.as_path());
+    let root = if let Some(d) = &discovery {
+        discovery::check(&d.repository, &d.corpus).unwrap_or_else(|e| usage_error(&e));
+        d.corpus
+            .to_str()
+            .unwrap_or_else(|| usage_error("non-UTF-8 corpus path"))
+            .to_owned()
+    } else {
+        explicit_root.unwrap_or_else(|| ".".to_string())
+    };
     if !std::path::Path::new(&root).is_dir() {
         usage_error(&format!("not a directory: {root}"));
     }
     let mut federation_mode = None;
-    let topology = repository_topology(&root, None, &mut federation_mode)
+    let topology = repository_topology(&root, boundary, &mut federation_mode)
         .unwrap_or_else(|error| usage_error(&error));
-    check_corpus(&root, &topology);
+    if discovery
+        .as_ref()
+        .is_some_and(discovery::Discovery::is_empty_session)
+    {
+        // Avoid persisted cache entries for ephemeral empty directories.
+        cache = false;
+    } else {
+        // The startup probe classifies with the registry the first tool call will
+        // use; a pin that cannot be honoured is reported by that call, not here.
+        let _ = rac_engine::spec::sync_registry_with_boundary(&root, boundary);
+        check_corpus(&root, &topology);
+    }
     // Server-lifetime freshness (ADR-105/118): one tracker per server keeps
     // the derived read-model current through Linux inotify-clean detection or
     // the authoritative stat fallback, re-deriving only where files changed.
     let tracker = if rac_engine::derived_cache::cache_enabled(cache) {
         Some(rac_engine::freshness::FreshnessTracker::new(
-            rac_engine::derived_cache::default_cache_dir(),
+            discovery::cache_dir(&root, discover),
             &root,
             None,
         ))
@@ -254,12 +286,13 @@ fn main() {
     };
     let federated_tracker = if rac_engine::derived_cache::cache_enabled(cache) {
         Some(rac_engine::derived_cache::FederatedCacheTracker::new(
-            rac_engine::derived_cache::default_cache_dir(),
+            discovery::cache_dir(&root, discover),
         ))
     } else {
         None
     };
     let mut state = ServerState {
+        discover,
         repository_root: topology.repository_root,
         root_corpus_relative: topology.root_corpus_relative,
         federation_mode,
@@ -267,14 +300,14 @@ fn main() {
         tracker,
         federated_tracker,
         graph_tracker: rac_engine::derived_cache::GraphFederatedCacheTracker::new(
-            rac_engine::derived_cache::default_cache_dir(),
+            discovery::cache_dir(&root, discover),
         ),
         graph_cache: graph::GraphCache::default(),
         registry_identity: rac_engine::spec::active_registry_identity(),
     };
     // Audit recorder (ADR-084): built from the `.decided/config.yaml` audit stanza,
     // default-absent for stdio (byte-unchanged when off), mandatory for HTTP.
-    let audit_config = match audit::load_audit_config(&root) {
+    let audit_config = match audit::load_audit_config(&root, boundary) {
         Ok(c) => c,
         Err(reason) => usage_error(&format!("malformed audit config: {reason}")),
     };
@@ -307,9 +340,6 @@ fn main() {
 
 /// Startup diagnostic (stderr only; declared-normalized in parity, §0).
 fn check_corpus(root: &str, topology: &RepositoryTopology) {
-    // The startup probe classifies with the registry the first tool call will
-    // use; a pin that cannot be honoured is reported by that call, not here.
-    let _ = rac_engine::spec::sync_registry(root);
     let has_artifacts = if topology.federation_mode == Some(FederationMode::V2) {
         let verified = rac_engine::federation::verify_federation(
             &topology.repository_root,
@@ -820,7 +850,12 @@ fn dispatch(
             | "get_related"
             | "get_summary"
     ) {
-        rac_engine::spec::sync_registry(root).map_err(|error| error.to_string())?;
+        let boundary = state.discover.then_some(state.repository_root.as_path());
+        if let Some(repo) = boundary {
+            discovery::check(repo, Path::new(root))?;
+        }
+        rac_engine::spec::sync_registry_with_boundary(root, boundary)
+            .map_err(|error| error.to_string())?;
         state.follow_registry(root);
     }
     let result = dispatch_tool(
@@ -858,6 +893,7 @@ fn dispatch_tool(
     }
     // The registry was synced by `dispatch` (ADR-083, ADR-150).
     let ServerState {
+        discover: _,
         repository_root,
         root_corpus_relative,
         federation_mode,
@@ -1291,6 +1327,7 @@ mod tests {
     #[test]
     fn unknown_tool_does_not_freshen_tracker() {
         let mut state = ServerState {
+            discover: false,
             repository_root: PathBuf::from("/definitely-not-a-decided-corpus"),
             root_corpus_relative: ".".to_string(),
             federation_mode: None,
@@ -1332,6 +1369,7 @@ mod tests {
         .unwrap();
         let root = corpus.to_string_lossy().into_owned();
         let mut state = ServerState {
+            discover: false,
             repository_root: corpus.clone(),
             root_corpus_relative: ".".to_string(),
             federation_mode: None,

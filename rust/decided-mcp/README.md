@@ -23,7 +23,9 @@ Example client configuration:
 ```
 
 The server supports MCP over stdio by default and reads the corpus from the
-current directory unless `--root` is supplied. Documentation and source:
+current directory by default. Use `--root` for a fixed directory or
+`--discover` for the nearest Git checkout’s `decisions/` at stdio startup.
+Missing checkouts and missing decision folders produce an empty session. Documentation and source:
 [`asdecided/core`](https://github.com/asdecided/core).
 
 mcp-name: io.github.asdecided/core
