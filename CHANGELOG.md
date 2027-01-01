@@ -6,6 +6,8 @@ details, release history over commit history.
 
 ## Unreleased
 
+## v0.32.0 — 2027-01-01
+
 ### Added
 
 - `decided capture` prepares workspace-scoped CASS evidence for the current
@@ -15,6 +17,10 @@ details, release history over commit history.
 - Register `decided-mcp --discover` once for local stdio clients. Each server
   starts with the nearest Git checkout’s `decisions/`, including in linked
   worktrees, and serves empty results when no corpus exists.
+
+### Changed
+
+- Updated six Rust dependencies and nine npm dependencies.
 
 ## v0.31.2 — 2026-10-05
 
