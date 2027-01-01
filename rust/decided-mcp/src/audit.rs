@@ -22,8 +22,6 @@ use rac_engine::pyjson::dumps_compact;
 use serde_json::{json, Map, Value};
 
 const SCHEMA_VERSION: &str = "1";
-const CONFIG_DIR: &str = ".decided";
-const CONFIG_FILE: &str = "config.yaml";
 const AUDIT_FILENAME: &str = "audit.jsonl";
 const PATH_ENV: &str = "DECIDED_AUDIT_PATH";
 const PRINCIPAL_ENV: &str = "DECIDED_AUDIT_PRINCIPAL";
@@ -42,14 +40,18 @@ pub struct AuditConfig {
 /// Read the `audit` stanza from the nearest `.decided/config.yaml` at or above
 /// `root`. No config or no `audit` section ⇒ disabled. Malformed ⇒ Err (the
 /// audit posture is never silently misconfigured).
-pub fn load_audit_config(root: &str) -> Result<AuditConfig, String> {
+pub fn load_audit_config(
+    root: &str,
+    boundary: Option<&std::path::Path>,
+) -> Result<AuditConfig, String> {
     use rac_engine::frontmatter::{yaml_load_config, Yaml};
     let disabled = AuditConfig {
         enabled: false,
         path: String::new(),
         on_write_error: "warn".into(),
     };
-    let Some(config_path) = find_config_file(root) else {
+    let Some(config_path) = rac_engine::validate::find_config_file_with_boundary(root, boundary)
+    else {
         return Ok(disabled);
     };
     let text = std::fs::read_to_string(&config_path).map_err(|e| format!("invalid YAML: {e}"))?;
@@ -111,13 +113,6 @@ pub fn resolve_audit_path(configured: &str) -> PathBuf {
             home.join(".local").join("state")
         });
     base.join("decided").join(AUDIT_FILENAME)
-}
-
-pub fn find_config_file(root: &str) -> Option<PathBuf> {
-    let start = std::fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
-    std::iter::successors(Some(start.as_path()), |p| p.parent())
-        .map(|dir| dir.join(CONFIG_DIR).join(CONFIG_FILE))
-        .find(|c| c.is_file())
 }
 
 /// The audit principal: `DECIDED_AUDIT_PRINCIPAL` > (git identity, if allowed) >

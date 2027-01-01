@@ -919,66 +919,23 @@ struct RestrictedYamlScan {
     forbidden_line: Option<usize>,
 }
 
-struct YamlParserGuard(unsafe_libyaml::yaml_parser_t);
-
-impl Drop for YamlParserGuard {
-    fn drop(&mut self) {
-        // SAFETY: the parser was initialized successfully and is deleted once.
-        unsafe { unsafe_libyaml::yaml_parser_delete(&mut self.0) };
-    }
-}
-
 fn scan_yaml_events(yaml: &str) -> Result<RestrictedYamlScan, (Option<u64>, String)> {
-    use std::ffi::CStr;
-    use std::mem::MaybeUninit;
-    use std::slice;
-    use unsafe_libyaml::yaml_event_type_t::{
-        YAML_ALIAS_EVENT, YAML_MAPPING_END_EVENT, YAML_MAPPING_START_EVENT, YAML_SCALAR_EVENT,
-        YAML_SEQUENCE_END_EVENT, YAML_SEQUENCE_START_EVENT, YAML_STREAM_END_EVENT,
-    };
+    use libyaml_safer::{EventData, Parser};
 
-    let mut parser = MaybeUninit::<unsafe_libyaml::yaml_parser_t>::uninit();
-    // SAFETY: libyaml initializes the complete parser on success.
-    if unsafe { unsafe_libyaml::yaml_parser_initialize(parser.as_mut_ptr()) }.fail {
-        return Err((None, "YAML parser initialization failed".to_string()));
-    }
-    // SAFETY: initialization succeeded above.
-    let mut parser = YamlParserGuard(unsafe { parser.assume_init() });
-    // SAFETY: `yaml` remains alive for the parser's complete lifetime.
-    unsafe {
-        unsafe_libyaml::yaml_parser_set_input_string(
-            &mut parser.0,
-            yaml.as_ptr(),
-            yaml.len() as u64,
-        )
-    };
-
+    let mut parser = Parser::new();
+    parser.set_input(yaml.as_bytes());
     let mut scan = RestrictedYamlScan::default();
     let mut containers = Vec::<YamlContainer>::new();
-    let mut root_key = None::<Vec<u8>>;
+    let mut version_key = false;
     loop {
-        let mut event = MaybeUninit::<unsafe_libyaml::yaml_event_t>::uninit();
-        // SAFETY: the initialized parser owns its input and libyaml initializes
-        // the event completely on success.
-        if unsafe { unsafe_libyaml::yaml_parser_parse(&mut parser.0, event.as_mut_ptr()) }.fail {
-            let problem = if parser.0.problem.is_null() {
-                "invalid YAML".to_string()
-            } else {
-                // SAFETY: libyaml exposes a NUL-terminated problem string while
-                // the parser is alive.
-                unsafe { CStr::from_ptr(parser.0.problem.cast()) }
-                    .to_string_lossy()
-                    .into_owned()
-            };
-            return Err((scan.version, problem));
-        }
-        // SAFETY: parsing succeeded above.
-        let mut event = unsafe { event.assume_init() };
-        let event_type = event.type_;
+        let event = parser
+            .parse()
+            .map_err(|error| (scan.version, error.problem().to_owned()))?;
         let line = event.start_mark.line as usize + 1;
 
-        match event_type {
-            YAML_ALIAS_EVENT => {
+        match &event.data {
+            EventData::StreamEnd => break,
+            EventData::Alias { .. } => {
                 scan.nodes = scan.nodes.saturating_add(1);
                 scan.forbidden_line.get_or_insert(line);
                 if let Some(YamlContainer::Mapping { expects_key }) = containers.last_mut() {
@@ -987,69 +944,53 @@ fn scan_yaml_events(yaml: &str) -> Result<RestrictedYamlScan, (Option<u64>, Stri
                     }
                 }
             }
-            YAML_SCALAR_EVENT => {
+            EventData::Scalar {
+                value, anchor, tag, ..
+            } => {
                 scan.nodes = scan.nodes.saturating_add(1);
-                // SAFETY: scalar fields are valid for a scalar event and stay
-                // alive until yaml_event_delete below.
-                let scalar = unsafe { event.data.scalar };
-                let value = unsafe { slice::from_raw_parts(scalar.value, scalar.length as usize) };
-                if !scalar.anchor.is_null() || !scalar.tag.is_null() {
+                if anchor.is_some() || tag.is_some() {
                     scan.forbidden_line.get_or_insert(line);
                 }
                 let is_root_mapping = containers.len() == 1;
                 if let Some(YamlContainer::Mapping { expects_key }) = containers.last_mut() {
                     if *expects_key {
-                        if value == b"<<" {
+                        if value == "<<" {
                             scan.forbidden_line.get_or_insert(line);
                         }
                         if is_root_mapping {
-                            root_key = Some(value.to_vec());
+                            version_key = value == "version";
                         }
                         *expects_key = false;
                     } else {
-                        if is_root_mapping && root_key.as_deref() == Some(b"version") {
-                            scan.version = std::str::from_utf8(value)
-                                .ok()
-                                .and_then(|value| value.parse::<u64>().ok());
+                        if is_root_mapping && version_key {
+                            scan.version = value.parse().ok();
                         }
                         *expects_key = true;
                     }
                 }
             }
-            YAML_MAPPING_START_EVENT | YAML_SEQUENCE_START_EVENT => {
+            EventData::MappingStart { anchor, tag, .. }
+            | EventData::SequenceStart { anchor, tag, .. } => {
                 scan.nodes = scan.nodes.saturating_add(1);
                 if let Some(YamlContainer::Mapping { expects_key }) = containers.last_mut() {
                     if !*expects_key {
                         *expects_key = true;
                     }
                 }
-                // SAFETY: the selected union field matches the event type.
-                let tagged_or_anchored = if event_type == YAML_MAPPING_START_EVENT {
-                    let start = unsafe { event.data.mapping_start };
-                    !start.anchor.is_null() || !start.tag.is_null()
-                } else {
-                    let start = unsafe { event.data.sequence_start };
-                    !start.anchor.is_null() || !start.tag.is_null()
-                };
-                if tagged_or_anchored {
+                if anchor.is_some() || tag.is_some() {
                     scan.forbidden_line.get_or_insert(line);
                 }
-                containers.push(if event_type == YAML_MAPPING_START_EVENT {
+                containers.push(if matches!(event.data, EventData::MappingStart { .. }) {
                     YamlContainer::Mapping { expects_key: true }
                 } else {
                     YamlContainer::Sequence
                 });
                 scan.maximum_depth = scan.maximum_depth.max(containers.len());
             }
-            YAML_MAPPING_END_EVENT | YAML_SEQUENCE_END_EVENT => {
+            EventData::MappingEnd | EventData::SequenceEnd => {
                 containers.pop();
             }
             _ => {}
-        }
-        // SAFETY: this event was initialized by libyaml and is deleted once.
-        unsafe { unsafe_libyaml::yaml_event_delete(&mut event) };
-        if event_type == YAML_STREAM_END_EVENT {
-            break;
         }
     }
     Ok(scan)
@@ -3879,6 +3820,27 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn restricted_events_preserve_version_and_first_forbidden_line() {
+        for entry in [
+            "&anchor []",
+            "!custom {}",
+            "!!str hello",
+            "{<<: {}}",
+            "*alias",
+        ] {
+            let yaml = format!("version: 2\nparents: []\nextra: {entry}\n");
+            let scan = scan_yaml_events(&yaml).unwrap();
+            assert_eq!(scan.version, Some(2));
+            assert_eq!(scan.forbidden_line, Some(3), "{entry}");
+        }
+        let scan = scan_yaml_events("version: 2\nextra: ['<<', '!text', '&text']\n").unwrap();
+        assert_eq!(scan.forbidden_line, None);
+        assert_eq!(scan.maximum_depth, 2);
+        assert_eq!(scan.nodes, 8);
+        assert_eq!(manifest_yaml_version("version: 2\nparents: ["), Some(2));
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);

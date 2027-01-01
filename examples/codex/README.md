@@ -32,7 +32,7 @@ decisions change (`decided export decisions/ --agent-rules --check` fails CI on 
 Either use the CLI:
 
 ```bash
-codex mcp add asdecided -- decided-mcp --root .
+codex mcp add asdecided -- decided-mcp --discover
 ```
 
 …or add a `[mcp_servers.asdecided]` table to Codex's `config.toml` (a sample is in
@@ -41,11 +41,15 @@ codex mcp add asdecided -- decided-mcp --root .
 ```toml
 [mcp_servers.asdecided]
 command = "decided-mcp"
-args = ["--root", "."]
+args = ["--discover"]
 ```
 
-- **Global config** (most reliable): `~/.codex/config.toml` — use an absolute
-  `--root` path there.
+- **Global config** (`~/.codex/config.toml`): leave `cwd` unset. Start Codex
+  inside a Git checkout. The server selects the nearest checkout’s
+  `decisions/` once at startup. Check `get_summary` in two projects to
+  verify that your client supplies the expected working directory.
+  Restart the server when changing repositories. For a fixed corpus use
+  `args = ["--root", "/absolute/path/to/decisions"]` instead.
 - **Project config:** `.codex/config.toml` in the repo root is honoured for
   *trusted* projects; some Codex surfaces only load the global file, so if the
   server does not appear, fall back to `~/.codex/config.toml`.
@@ -75,5 +79,5 @@ unconnected run violates: [`examples/guide/`](../guide/demo.md).
 | Surface | Command | What Codex does with it |
 | --- | --- | --- |
 | `AGENTS.md` | `decided export decisions/ --agent-rules` | Reads it as project instructions |
-| `asdecided` MCP | `codex mcp add asdecided -- decided-mcp --root .` | Calls `find_decisions` / `get_related` on demand |
+| `asdecided` MCP | `codex mcp add asdecided -- decided-mcp --discover` | Calls `find_decisions` / `get_related` on demand |
 | CI gate | `decided validate` · `decided relationships --validate` | Enforces on every PR |

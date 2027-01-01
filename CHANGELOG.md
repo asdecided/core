@@ -6,6 +6,12 @@ details, release history over commit history.
 
 ## Unreleased
 
+### Added
+
+- Register `decided-mcp --discover` once for local stdio clients. Each server
+  starts with the nearest Git checkout’s `decisions/`, including in linked
+  worktrees, and serves empty results when no corpus exists.
+
 ## v0.31.2 — 2026-10-05
 
 A compatibility release: the Linux release binaries run on older
