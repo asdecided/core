@@ -128,6 +128,38 @@ harness Omnigent routes to. A worked setup — including pointing the agent's
 
 ## 3. Point AsDecided at a repository
 
+### One configuration for multiple Git checkouts
+
+For a local stdio client that starts each server in the active project, use
+`decided-mcp --discover`. For example, register it once in Codex:
+
+```bash
+codex mcp add asdecided -- decided-mcp --discover
+```
+
+Start a session inside a checkout, even several directories deep. Call
+`get_summary` and check the returned directory and artifact counts.
+Discovery walks up from the server's working directory to the first
+`.git` directory or file, including linked worktrees and submodules.
+It selects only that checkout's top-level `decisions/`. An existing
+federation manifest still governs explicitly inherited sources.
+
+If there is no checkout or no such folder, the server answers from an
+empty temporary directory. It never initialises a project, falls back to
+an outer checkout or searches sibling folders. Restart the server after
+switching projects or creating a previously missing folder. Edits inside
+an existing corpus remain visible during the session.
+
+Discovery checks for linked entries and nested repositories in the visible
+corpus before each read and refuses them. Use a trusted checkout. The check
+is not a sandbox against concurrent filesystem changes.
+
+### Fixed directory
+
+Use a fixed root for HTTP, clients with a fixed working directory, or
+custom layouts. Passing both `--discover` and `--root` is an error.
+With neither option the server keeps its current-directory behaviour.
+
 `--root` accepts any directory. It does not have to be the top of a Git
 repository — point it at the folder where your RAC Markdown artifacts live.
 

@@ -1,6 +1,6 @@
 # The `asdecided` MCP server for OpenAI Codex.
 # Add this to ~/.codex/config.toml (global) or .codex/config.toml (trusted
-# project). Use an absolute path for --root in the global file.
+# project). Leave cwd unset so each session uses its checkout.
 [mcp_servers.asdecided]
 command = "decided-mcp"
-args = ["--root", "."]
+args = ["--discover"]

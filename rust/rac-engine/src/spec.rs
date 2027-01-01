@@ -1485,7 +1485,16 @@ fn local_source(config_path: &Path, text: &str) -> Option<String> {
 /// stanza, a missing or unreadable bundle, or a digest mismatch is a hard
 /// error the caller surfaces exactly as it surfaces a federation pin failure.
 pub fn sync_registry(start_dir: &str) -> Result<(), SpecBundleError> {
-    let Some(config_path) = crate::validate::find_config_file(start_dir) else {
+    sync_registry_with_boundary(start_dir, None)
+}
+
+/// Limit config discovery to a host-selected checkout.
+pub fn sync_registry_with_boundary(
+    start_dir: &str,
+    boundary: Option<&Path>,
+) -> Result<(), SpecBundleError> {
+    let Some(config_path) = crate::validate::find_config_file_with_boundary(start_dir, boundary)
+    else {
         install(None);
         return Ok(());
     };
